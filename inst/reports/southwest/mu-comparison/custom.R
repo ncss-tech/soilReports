@@ -107,6 +107,21 @@ makeCategoricalOutput <- function(dat, mu.col, categorical.defs, do.spatial.summ
                                                               single.id = TRUE
                                                             ), by = c(mu.col, "pID"),
                                                             .SDcols = c(mu.col, "value")])
+
+  # Make class-proportion columns variable-specific before any downstream merges.
+  # This avoids collisions between short class labels from different categorical rasters.
+  prop.cols <- setdiff(names(spatial.summary), c(mu.col, "pID"))
+  var.prefix <- abbreviate(gsub('[^[:alpha:]_]', '', variable.name), minlength = 4)
+  var.prefix <- tolower(var.prefix)
+  prop.labels <- gsub('[^[:alpha:]_]', '', prop.cols)
+  prop.labels <- vapply(prop.labels, function(x) {
+    if (nchar(x) <= 6) {
+      x
+    } else {
+      abbreviate(x, minlength = 6)
+    }
+  }, character(1))
+  names(spatial.summary)[match(prop.cols, names(spatial.summary))] <- paste0(var.prefix, "_", prop.labels)
   
   
   ## most likely class
@@ -207,7 +222,10 @@ makeCategoricalOutput <- function(dat, mu.col, categorical.defs, do.spatial.summ
   if (do.spatial.summary) {
     print(kable(x.sig))
     cat('  \n  \n')
-    mu <- merge(mu, spatial.summary, by = 'pID', all.x = TRUE, sort = FALSE)
+    # pID is sufficient for the merge; keeping mu.col here creates duplicate
+    # fields that the shapefile driver later suffixes as x/y.
+    spatial.summary[[mu.col]] <- NULL
+    mu <<- merge(mu, spatial.summary, by = 'pID', all.x = TRUE, sort = FALSE)
   }
   return(TRUE)
 }
@@ -254,8 +272,151 @@ makeNiceColors <- function(n) {
   return(cols[1:n])
 }
 
+
+# Build mapunit summary groups with optional arbitrary-depth hierarchy.
+# hierarchy is a named list where each name is a parent group and each element
+# is a character vector of children (mapunits and/or other parent groups).
+buildMUGroupHierarchy <- function(mu.set,
+                                  hierarchy = NULL,
+                                  all.group = "all",
+                                  include.all.group = TRUE) {
+  mu.set <- as.character(mu.set)
+  if (length(mu.set) == 0) {
+    stop("mu.set must contain at least one mapunit")
+  }
+  mu.set <- unique(mu.set)
+
+  if (missing(all.group) || is.null(all.group) || nchar(all.group) == 0) {
+    all.group <- "all"
+  }
+  all.group <- as.character(all.group)[1]
+  include.all.group <- isTRUE(include.all.group)
+
+  if (include.all.group && all.group %in% mu.set) {
+    stop("all.group cannot match a mapunit symbol in mu.set")
+  }
+
+  if (is.null(hierarchy)) {
+    hierarchy <- list()
+  }
+  if (!is.list(hierarchy)) {
+    stop("mu.hierarchy must be a named list or NULL")
+  }
+  if (length(hierarchy) > 0 && (is.null(names(hierarchy)) || any(names(hierarchy) == ""))) {
+    stop("mu.hierarchy must be a named list with non-empty parent group names")
+  }
+
+  hierarchy <- lapply(hierarchy, function(x) unique(as.character(x)))
+
+  if (length(intersect(names(hierarchy), mu.set)) > 0) {
+    stop("Group names in mu.hierarchy cannot match mapunit symbols in mu.set")
+  }
+
+  resolve_members <- local({
+    cache <- list()
+
+    function(node, stack = character()) {
+      node <- as.character(node)
+      if (node %in% mu.set) {
+        return(node)
+      }
+
+      if (node %in% stack) {
+        stop(sprintf("Cycle detected in mu.hierarchy: %s -> %s",
+                     paste(stack, collapse = " -> "), node))
+      }
+
+      if (include.all.group && node == all.group && !(node %in% names(hierarchy))) {
+        return(mu.set)
+      }
+
+      if (!(node %in% names(hierarchy))) {
+        stop(sprintf("Unknown node '%s' in mu.hierarchy. Use mapunit symbols from mu.set or parent group names.", node))
+      }
+
+      if (!is.null(cache[[node]])) {
+        return(cache[[node]])
+      }
+
+      children <- hierarchy[[node]]
+      if (length(children) == 0) {
+        stop(sprintf("Group '%s' has no children in mu.hierarchy", node))
+      }
+
+      members <- unique(unlist(lapply(children, resolve_members, stack = c(stack, node))))
+      cache[[node]] <<- members
+      members
+    }
+  })
+
+  all_groups <- unique(c(mu.set, names(hierarchy), if (include.all.group) all.group else character(0)))
+
+  membership <- do.call(rbind, lapply(all_groups, function(g) {
+    members <- if (g %in% mu.set) g else resolve_members(g)
+    data.frame(
+      mapunit = as.character(members),
+      group = as.character(g),
+      stringsAsFactors = FALSE
+    )
+  }))
+  membership <- unique(membership)
+
+  depth_cache <- list()
+  group_depth <- function(node, stack = character()) {
+    node <- as.character(node)
+    if (node %in% mu.set) {
+      return(0L)
+    }
+    if (!is.null(depth_cache[[node]])) {
+      return(depth_cache[[node]])
+    }
+    if (node %in% stack) {
+      stop(sprintf("Cycle detected in mu.hierarchy while computing depth at '%s'", node))
+    }
+
+    if (include.all.group && node == all.group && !(node %in% names(hierarchy))) {
+      depth_cache[[node]] <<- 1L
+      return(1L)
+    }
+
+    children <- hierarchy[[node]]
+    d <- 1L + max(vapply(children, group_depth, integer(1), stack = c(stack, node)))
+    depth_cache[[node]] <<- d
+    d
+  }
+
+  non_leaf_groups <- setdiff(all_groups, mu.set)
+  non_leaf_without_all <- if (include.all.group) setdiff(non_leaf_groups, all.group) else non_leaf_groups
+
+  if (length(non_leaf_without_all) > 0) {
+    depths <- vapply(non_leaf_without_all, group_depth, integer(1))
+    non_leaf_without_all <- non_leaf_without_all[order(depths, non_leaf_without_all)]
+  }
+
+  group_levels <- unique(c(mu.set, non_leaf_without_all, if (include.all.group) all.group else character(0)))
+
+  list(
+    membership = membership,
+    group_levels = group_levels
+  )
+}
+
 abbreviateNames <- function(spdf) {
   sapply(names(spdf)[-1], function(i) {
+    # Keep categorical summary fields readable and DBF-safe.
+    if (grepl('^shannon_h_', i, ignore.case = TRUE)) {
+      suffix <- gsub('^shannon_h_', '', i, ignore.case = TRUE)
+      suffix <- gsub('[^[:alpha:]_]', '', suffix)
+      suffix <- abbreviate(suffix, minlength = 6)
+      return(paste0('shn_', suffix))
+    }
+    if (grepl('^ml_', i, ignore.case = TRUE)) {
+      suffix <- gsub('^ml_', '', i, ignore.case = TRUE)
+      suffix <- gsub('[^[:alpha:]_]', '', suffix)
+      suffix <- abbreviate(suffix, minlength = 7)
+      return(paste0('ml_', suffix))
+    }
+
     # keep only alpha and underscore characters in field names
     i <- gsub('[^[:alpha:]_]', '', i)
     # abbreviate after filtering other bad chars
