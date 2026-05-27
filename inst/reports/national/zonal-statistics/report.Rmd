@@ -19,7 +19,7 @@ library(exactextractr)
 source("config.R")
 
 if (!file.exists(RASTER_DATA_FILE)) {
-  stop("File '", RASTER_DATA_FILE, "' does not exist! This should be a table with three columns describing the (formatted) variable name, the data source name of the file, and the number of digits to display after the decimal point in aggregate results.")
+  stop("File '", RASTER_DATA_FILE, "' does not exist! This should be a table with columns describing the formatted variable name, raster path/data source, output digits, and optional type (continuous/categorical).")
 }
 ```
 
@@ -47,6 +47,20 @@ if (!"digits" %in% colnames(raster.data)) {
   stop("File '", RASTER_DATA_FILE, "' must specify a column called 'digits' containing the number of digits after the decimal place to use for rounding aggregate outputs")
 }
 
+# optional: raster type (continuous | categorical)
+if (!"type" %in% colnames(raster.data)) {
+  raster.data$type <- "continuous"
+}
+raster.data$type <- tolower(trimws(as.character(raster.data$type)))
+raster.data$type[raster.data$type == ""] <- "continuous"
+
+bad.types <- !(raster.data$type %in% c("continuous", "categorical"))
+if (any(bad.types)) {
+  stop("Unsupported raster type(s) in raster-data table: ",
+       paste(unique(raster.data$type[bad.types]), collapse = ", "),
+       ". Allowed values: continuous, categorical")
+}
+
 # create spatrasters
 spatraster.list <- lapply(raster.data$path, terra::rast)
 
@@ -66,9 +80,24 @@ makeName <- function(x) {
   gsub("[^a-z0-9 ]", "_", make.names(tolower(x), unique = TRUE))
 }
 
+# categorical signature includes top classes up to this cumulative proportion
+if (!exists("CAT_SIGNATURE_THRESHOLD")) {
+  CAT_SIGNATURE_THRESHOLD <- 0.75
+}
+# max classes before applying collapse/long-format
+if (!exists("MAX_CATEGORICAL_CLASSES")) {
+  MAX_CATEGORICAL_CLASSES <- 50
+}
+# categorical output format: 'wide' (collapse to top-K + other) or 'long' (emit long-format rows)
+if (!exists("CATEGORICAL_OUTPUT_FORMAT")) {
+  CATEGORICAL_OUTPUT_FORMAT <- 'wide'
+}
+
 # extract and apply aggregation function
 sampling.time <- system.time({
-  res <- lapply(seq_len(length(spatraster.list)), function(i) {
+  # numeric summaries (existing behavior)
+  cont.idx <- which(raster.data$type == "continuous")
+  res <- lapply(cont.idx, function(i) {
     r <- spatraster.list[[i]]
     ressub <- do.call(exactextractr::exact_extract, c(list(
       x = r,
@@ -85,17 +114,205 @@ sampling.time <- system.time({
     colnames(ressub) <- paste0(makeName(names(r)), "_", names(ressub))
     cbind(mupolygon.attr, ressub)
   })
-})
-names(res) <- raster.data$variable
+  if (length(res) > 0) {
+    names(res) <- raster.data$variable[cont.idx]
+  } else {
+    res <- list()
+  }
 
-mupolygon.attr$`Polygon Count` <- aggregate(seq_len(nrow(mupolygon.sub)), by = list(mupolygon.sub[[MU_COL]][[1]]), length)$x
+  # categorical polygon summaries: class proportions + dominant/signature/shannon
+  cat.idx <- which(raster.data$type == "categorical")
+  collapsed_classes <- list()
+  cat.res <- lapply(cat.idx, function(i) {
+    r <- spatraster.list[[i]]
+    r.name <- makeName(raster.data$variable[i])
+
+    # stable class set across all zones
+    freq.tab <- terra::freq(r)
+    if (!is.null(freq.tab) && "value" %in% names(freq.tab)) {
+      freq.tab <- freq.tab[!is.na(freq.tab$value), , drop = FALSE]
+    }
+    if (is.null(freq.tab) || nrow(freq.tab) == 0) {
+      return(cbind(mupolygon.attr))
+    }
+
+    # determine classes and handle high-cardinality cases
+    all_classes <- as.character(sort(unique(freq.tab$value)))
+    num_classes <- length(all_classes)
+    top_values <- NULL
+    if (num_classes > MAX_CATEGORICAL_CLASSES) {
+      # select top-K by global frequency
+      ord <- order(-freq.tab$count)
+      top_values <- as.character(freq.tab$value[ord][seq_len(min(MAX_CATEGORICAL_CLASSES, nrow(freq.tab)))])
+      # record collapsed classes for reporting
+      collapsed_classes[[r.name]] <- as.character(setdiff(all_classes, top_values))
+      if (CATEGORICAL_OUTPUT_FORMAT == 'wide') {
+        class.values <- c(sort(as.character(top_values)), 'other')
+      } else {
+        # for 'long' format, still compute top classes for stable ordering
+        class.values <- sort(as.character(top_values))
+      }
+    } else {
+      class.values <- all_classes
+    }
+
+    prop.col.names <- paste0(r.name, "_p_", makeName(class.values))
+
+    prop.fun <- function(values, coverage_fraction, weights) {
+      valid <- !is.na(values) & !is.na(coverage_fraction) & !is.na(weights)
+      if (!any(valid)) {
+        out <- setNames(rep(0, length(class.values)), prop.col.names)
+        return(out)
+      }
+
+      v <- as.character(values[valid])
+      w <- coverage_fraction[valid] * weights[valid]
+
+      # map low-frequency classes to 'other' if collapsing
+      if (!is.null(top_values) && CATEGORICAL_OUTPUT_FORMAT == 'wide') {
+        v[!(v %in% top_values)] <- 'other'
+      }
+
+      tab <- tapply(w, v, sum)
+
+      out <- setNames(rep(0, length(class.values)), prop.col.names)
+      total.w <- sum(tab)
+      if (total.w > 0) {
+        out[paste0(r.name, "_p_", makeName(names(tab)))] <- as.numeric(tab / total.w)
+      }
+      out
+    }
+
+    prop.df <- do.call(exactextractr::exact_extract, list(
+      x = r,
+      y = sf::st_transform(mupolygon.sf, terra::crs(r)),
+      fun = prop.fun,
+      progress = FALSE,
+      force_df = TRUE,
+      weights = 'area'
+    ))
+
+    prop.df <- as.data.frame(prop.df)
+    # exactextractr may return transposed output for named-vector returns,
+    # depending on package versions; normalize to one row per zone.
+    if (nrow(prop.df) != nrow(mupolygon.attr) && ncol(prop.df) == nrow(mupolygon.attr)) {
+      prop.df <- as.data.frame(t(as.matrix(prop.df)))
+    }
+
+    # ensure expected columns exist even if absent from result
+    missing.cols <- setdiff(prop.col.names, colnames(prop.df))
+    if (length(missing.cols) > 0) {
+      for (mc in missing.cols) {
+        prop.df[[mc]] <- 0
+      }
+    }
+    prop.df <- prop.df[, prop.col.names, drop = FALSE]
+
+    d <- raster.data[i, 'digits']
+    if (!is.na(d)) {
+      prop.df <- round(prop.df, d)
+    }
+
+    row_signature <- function(x, threshold = 0.75) {
+      x <- as.numeric(x)
+      names(x) <- prop.col.names
+      x <- x[!is.na(x) & x > 0]
+      if (length(x) == 0) {
+        return(NA_character_)
+      }
+      x <- sort(x, decreasing = TRUE)
+      n <- which(cumsum(x) >= threshold)[1]
+      if (is.na(n)) {
+        n <- length(x)
+      }
+      top <- names(x)[seq_len(n)]
+      # strip prefix for readability
+      top <- gsub(paste0("^", r.name, "_p_"), "", top)
+      paste(top, collapse = "/")
+    }
+
+    row_dominant <- function(x) {
+      x <- as.numeric(x)
+      names(x) <- prop.col.names
+      if (all(is.na(x) | x <= 0)) {
+        return(NA_character_)
+      }
+      nm <- names(which.max(x))
+      gsub(paste0("^", r.name, "_p_"), "", nm)
+    }
+
+    row_shannon <- function(x) {
+      x <- as.numeric(x)
+      x <- x[!is.na(x) & x > 0]
+      if (length(x) == 0) {
+        return(0)
+      }
+      -sum(x * log(x, base = 2))
+    }
+
+    prop.df[[paste0(r.name, "_dominant")]] <- apply(prop.df, 1, row_dominant)
+    prop.df[[paste0(r.name, "_signature")]] <- apply(prop.df, 1, row_signature, threshold = CAT_SIGNATURE_THRESHOLD)
+    prop.df[[paste0(r.name, "_shannon_h")]] <- round(apply(prop.df[, prop.col.names, drop = FALSE], 1, row_shannon), 3)
+
+    # prepare wide summary (dominant/signature/shannon) for UI and merging
+    summary_df <- cbind(mupolygon.attr, prop.df[, c(paste0(r.name, "_dominant"), paste0(r.name, "_signature"), paste0(r.name, "_shannon_h")), drop = FALSE])
+
+    # if long format requested, assemble long-format proportions and store in parent env
+    if (exists('CATEGORICAL_OUTPUT_FORMAT') && CATEGORICAL_OUTPUT_FORMAT == 'long') {
+      long_rows <- do.call(rbind, lapply(seq_len(nrow(prop.df)), function(rr) {
+        vals <- as.numeric(prop.df[rr, prop.col.names, drop = FALSE])
+        names(vals) <- prop.col.names
+        keep <- !is.na(vals) & vals > 0
+        if (!any(keep)) return(NULL)
+        cls <- gsub(paste0('^', r.name, '_p_'), '', names(vals)[keep])
+        data.frame(
+          MU = as.character(mupolygon.attr[[MU_COL]][rr]),
+          class = cls,
+          proportion = as.numeric(vals[keep]),
+          variable = raster.data$variable[i],
+          stringsAsFactors = FALSE
+        )
+      }))
+      # assign to top-level list for later writing
+      if (!exists('long_cat_outputs')) long_cat_outputs <- list()
+      long_cat_outputs[[raster.data$variable[i]]] <<- long_rows
+    }
+
+    # return summary_df so UI/merging keep working
+    summary_df
+  })
+
+  if (length(cat.res) > 0) {
+    names(cat.res) <- raster.data$variable[cat.idx]
+  } else {
+    cat.res <- list()
+  }
+})
+
 mupolygon.attr$`Total Acres` <- round(mupolygon.group$sum_Acres)
 
-poly_acres <- aggregate(mupolygon.sub$Acres, by = list(mupolygon.sub[[MU_COL]][[1]]), 
-          function(x) setNames(round(quantile(x)), paste0("Q", c(0, 25, 50, 75, 100))))
-colnames(poly_acres)[[1]] <- MU_COL
-colnames(poly_acres[[2]]) <- paste("Acres", colnames(poly_acres[[2]]))
-poly_summary <- cbind(mupolygon.attr, poly_acres[[2]])
+# Polygon counts by MU_COL (key-based matching to avoid order-dependent cbind)
+counts_df <- as.data.frame(table(as.character(mupolygon.sub[[MU_COL]][[1]])), stringsAsFactors = FALSE)
+colnames(counts_df) <- c(MU_COL, "Polygon Count")
+counts_df$`Polygon Count` <- as.numeric(as.character(counts_df$`Polygon Count`))
+
+mupolygon.attr$`Polygon Count` <- counts_df$`Polygon Count`[match(as.character(mupolygon.attr[[MU_COL]]), counts_df[[MU_COL]])]
+
+# Acres quantiles per MU_COL (create a keyed data.frame and assign by match)
+acres_list <- by(mupolygon.sub$Acres, as.character(mupolygon.sub[[MU_COL]][[1]]), function(x) round(quantile(x)))
+poly_acres_df <- do.call(rbind, lapply(names(acres_list), function(g) {
+  vals <- as.numeric(acres_list[[g]])
+  data.frame(key = g, t(vals), stringsAsFactors = FALSE)
+}))
+colnames(poly_acres_df)[1] <- MU_COL
+colnames(poly_acres_df)[-1] <- paste("Acres", colnames(poly_acres_df)[-1])
+for (j in seq(2, ncol(poly_acres_df))) poly_acres_df[[j]] <- as.numeric(as.character(poly_acres_df[[j]]))
+
+# merge into poly_summary preserving original mupolygon.attr order
+poly_summary <- mupolygon.attr
+for (col in setdiff(colnames(poly_acres_df), MU_COL)) {
+  poly_summary[[col]] <- poly_acres_df[[col]][match(as.character(mupolygon.attr[[MU_COL]]), poly_acres_df[[MU_COL]])]
+}
 ```
 
 ## Input Data Summary
@@ -119,12 +336,26 @@ Completed raster extraction from `r sum(poly_summary[["Polygon Count"]])` polygo
 ```{r display-html-tables, results='asis'}
 for (n in names(res))
   print(knitr::kable(res[[n]], caption = paste("Zonal Statistics of", n, "by", MU_COL)))
+
+for (n in names(cat.res)) {
+  cat.cols <- setdiff(names(cat.res[[n]]), MU_COL)
+  show.cols <- c(MU_COL, cat.cols[grepl("_dominant$|_signature$|_shannon_h$", cat.cols)])
+  print(knitr::kable(cat.res[[n]][, show.cols, drop = FALSE],
+                     caption = paste("Categorical Composition of", n, "by", MU_COL)))
+}
 ```
 
 ```{r write-wide-output, results='hide'}
 # create wide format output
-.merge <- \(x, y) merge(x, y, by = c("MUSYM", "Acres"))
-res2 <- Reduce(merge, res)
+.merge <- \(x, y) merge(x, y, by = MU_COL)
+res.all <- c(res, cat.res)
+if (length(res.all) == 0) {
+  res2 <- mupolygon.attr
+} else if (length(res.all) == 1) {
+  res2 <- res.all[[1]]
+} else {
+  res2 <- Reduce(.merge, res.all)
+}
 
 ## too wide for html format
 # knitr::kable(res2, caption = paste("Zonal Statistics by", MU_COL))
@@ -133,8 +364,27 @@ dir.create(OUTPUT_DIR, showWarnings = FALSE, recursive = TRUE)
 outfile <- normalizePath(file.path(OUTPUT_DIR, paste0(OUTPUT_BASENAME)),
                          winslash = "/",
                          mustWork = FALSE)
+
+# if any categorical classes were collapsed, write a summary CSV
+if (exists('collapsed_classes') && length(collapsed_classes) > 0) {
+  collapse_df <- do.call(rbind, lapply(names(collapsed_classes), function(nm) {
+    data.frame(variable = nm, collapsed = paste0(collapsed_classes[[nm]], collapse = ";"), stringsAsFactors = FALSE)
+  }))
+  write.csv(collapse_df, paste0(outfile, "_collapsed_classes.csv"), row.names = FALSE)
+}
+
 foo <- write.csv(res2, paste0(outfile, ".csv"), row.names = FALSE)
 vct <- terra::writeVector(cbind(mupolygon.group, res2), paste0(outfile, ".gpkg"))
+
+# write any long-format categorical outputs (one CSV per variable)
+if (exists('long_cat_outputs') && length(long_cat_outputs) > 0) {
+  for (nm in names(long_cat_outputs)) {
+    long_df <- long_cat_outputs[[nm]]
+    if (!is.null(long_df) && nrow(long_df) > 0) {
+      write.csv(long_df, paste0(outfile, "_", makeName(nm), "_long.csv"), row.names = FALSE)
+    }
+  }
+}
 ```
 
 Wide-format output written to file:

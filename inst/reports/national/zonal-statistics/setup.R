@@ -13,7 +13,7 @@
 .report.name <- 'zonal-statistics'
 
 # version of report
-.report.version <- '0.1'
+.report.version <- '0.2.0'
 
 # brief description for `soilReports::listReports()`
 .report.description <- 'Calculate zonal statistics for raster data, using polygons and unique symbols as zones'
