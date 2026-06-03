@@ -1,0 +1,1 @@
+2026-05-29 (1.1): Removed use of attach(); access params explicitly. Added safe gdal_setInstallation wrapper and explicit unpacking of saved data list (data.l). Added output_dir param to avoid implicit writes into package source.
