@@ -265,13 +265,15 @@ sampling.time <- system.time({
         keep <- !is.na(vals) & vals > 0
         if (!any(keep)) return(NULL)
         cls <- gsub(paste0('^', r.name, '_p_'), '', names(vals)[keep])
-        data.frame(
-          MU = as.character(mupolygon.attr[[MU_COL]][rr]),
+        long_df <- data.frame(
+          key = as.character(mupolygon.attr[[MU_COL]][rr]),
           class = cls,
           proportion = as.numeric(vals[keep]),
           variable = raster.data$variable[i],
           stringsAsFactors = FALSE
         )
+        names(long_df)[1] <- MU_COL
+        long_df
       }))
       # assign to top-level list for later writing
       if (!exists('long_cat_outputs')) long_cat_outputs <- list()
