@@ -179,7 +179,7 @@ summarise.pedon.gis.data <- function(d) {
   # keep only those variables with gis_* prefix, 'slope_field'
   nm <- names(d)
   nm.idx <- grep('gis_', nm, ignore.case=TRUE)
-  v <- c('slope_field', nm[nm.idx])
+  v <- c('slope', nm[nm.idx])
   # note: drop=FALSE will not convert to vector when gis_ vars are missing
   d <- d[, v, drop=FALSE]
 	

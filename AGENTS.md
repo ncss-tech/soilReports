@@ -1,6 +1,6 @@
-# soilReports AI Agent Instructions
+# soilReports Agent Instructions
 
-This document provides essential knowledge for AI coding agents to be immediately productive in the `soilReports` codebase.
+This document provides essential knowledge for coding agents to be immediately productive in the `soilReports` codebase.
 
 ## Project Overview
 `soilReports` is an R package "container" designed to accommodate the maintenance, documentation, and distribution of R-based reporting tools (leveraging R Markdown). 

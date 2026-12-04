@@ -325,7 +325,7 @@ kable(addmargins(xtabs(~ genhz + effclass, data = h, drop.unused.levels = TRUE))
 ### Elevation, Slope and Aspect
 
 ```{r, echo=FALSE, results='asis', warning=FALSE}
-vars <- c("elev_field", "slope_field")
+vars <- c("elev", "slope")
 morf <- subset(s, select = vars)
 morf.lo <- melt(morf, measure.vars = vars)
 morf.5n <- ddply(morf.lo, .(variable), summarize,
