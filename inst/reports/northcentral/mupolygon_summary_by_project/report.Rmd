@@ -14,6 +14,7 @@ params:
    geodatabase:  !r as.character("RTSD_MLRA_11-IND_FY18.gdb")
    project_data: !r as.character("M:/geodata/project_data/")
    mlrassoarea:  !r as.character("11-IND")
+   output_dir: !r as.character(tempdir())
 ---
 # Report Description
 
@@ -52,18 +53,24 @@ tpg$axis.line <-  list(alpha = 1, col = "#000000", lty = rep(1, 7), lwd = rep(0.
 tpg$strip.border <- list(alpha = 1, col = "#000000", lty = rep(1, 7), lwd = rep(0.2, 7))
 trellis.par.set(tpg)
 
-gdalUtils::gdal_setInstallation(search_path="C:/Program Files/QGIS Essen/bin", rescan = TRUE)
+tryCatch({
+  if (requireNamespace("gdalUtils", quietly = TRUE)) {
+    gdalUtils::gdal_setInstallation(rescan = TRUE)
+  }
+}, error = function(e) {
+  warning("gdalUtils::gdal_setInstallation failed or GDAL not found: ", conditionMessage(e))
+})
 ```
 
 
 ```{r map unit summary function}
 
 # report parameters
-attach(params)
+# Access params explicitly; avoid attach()
 projectname   <- unlist(strsplit(params$projectname, ";"))
-mlrassoarea   <- gsub("-", "", mlrassoarea)
-samplePercent <- 15
-p             <- c(0, 0.25, 0.5, 0.75, 1)
+mlrassoarea   <- gsub("-", "", params$mlrassoarea)
+samplePercent <- if (!is.null(params$samplePercent)) params$samplePercent else 15
+p             <- if (!is.null(params$p)) params$p else c(0, 0.25, 0.5, 0.75, 1)
 
 # project data
 project    <- get_projectmapunit_from_NASISWebReport(projectname, stringsAsFactors = TRUE)
@@ -191,7 +198,10 @@ if (!file.exists(sample_cache)){
 } else load(file = sample_cache) #load sample_cache file
 
 
-attach(data.l)
+# Unpack data list explicitly (avoid attach)
+data <- data.l$data
+mupolygon <- data.l$mupolygon
+sapolygon <- data.l$sapolygon
 # mlra_acres <- data.l$mlra_acres
 
 data$ssa_musym <- with(data, paste(areasymbol, musym))

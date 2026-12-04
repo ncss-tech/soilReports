@@ -1,8 +1,9 @@
-"variable","path","digits"
-"Mean Annual Air Temperature (degrees C)","D:/Geodata/project_data/MUSum_PRISM/final_MAAT_800m.tif",1
-"Mean Annual Precipitation (mm)","D:/Geodata/project_data/MUSum_PRISM/final_MAP_mm_800m.tif",0
-"Effective Precipitation (mm)","D:/Geodata/project_data/MUSum_PRISM/effective_precipitation_800m.tif",0
-"Frost-Free Days","D:/Geodata/project_data/MUSum_PRISM/ffd_50_pct_800m.tif",0
-"Growing Degree Days (degrees C)","D:/Geodata/project_data/MUSum_PRISM/gdd_mean_800m.tif",0
-"Elevation (m)","D:/workspace/S26-SWFS-C5/raster/covariates/genelev_2_30m.tif",0
-"Slope Gradient (%)","D:/workspace/S26-SWFS-C5/raster/covariates/slope_2_30m.tif",1
+"variable","path","digits","type"
+"Mean Annual Air Temperature (degrees C)","D:/Geodata/project_data/MUSum_PRISM/final_MAAT_800m.tif",1,"continuous"
+"Mean Annual Precipitation (mm)","D:/Geodata/project_data/MUSum_PRISM/final_MAP_mm_800m.tif",0,"continuous"
+"Effective Precipitation (mm)","D:/Geodata/project_data/MUSum_PRISM/effective_precipitation_800m.tif",0,"continuous"
+"Frost-Free Days","D:/Geodata/project_data/MUSum_PRISM/ffd_50_pct_800m.tif",0,"continuous"
+"Growing Degree Days (degrees C)","D:/Geodata/project_data/MUSum_PRISM/gdd_mean_800m.tif",0,"continuous"
+"Elevation (m)","D:/Geodata/project_data/MUSum_30m_SSR2/DEM_30m_SSR2.tif",0,"continuous"
+"Slope Gradient (%)","D:/Geodata/project_data/MUSum_30m_SSR2/Slope_30m_SSR2.tif",1,"continuous"
+"NLCD (2011)","D:/Geodata/project_data/nlcd_2011_cropped.tif",3,"categorical"

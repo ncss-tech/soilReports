@@ -97,14 +97,16 @@ legend_mu4$Match = (legend_mu4$Legend_Acres == legend_mu4$Spatial_Acres)
 
 legend_mu5 <- legend_mu4[order(legend_mu4[[order.by.col]], decreasing = TRUE),]
 
-write.csv(legend_mu5, file = paste0("GDBAcreageReport_", poly.layer,
-                                    "_", format(Sys.time(), '%Y%m%d'),".csv"))
+output_dir <- if (exists("output_dir")) output_dir else file.path(getwd(), "report_output")
+dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+
+write.csv(legend_mu5, file = file.path(output_dir, paste0("GDBAcreageReport_", poly.layer,
+                                    "_", format(Sys.time(), '%Y%m%d'),".csv")))
 
 # used as input for Legend Mapunit calculation "Assign Total muacres - MU Symbol"
-# move to c:\temp\musymacres.txt
 write.table(legend_mu5[, c(musymacres_field, 'Spatial_Acres')], 
-            file = paste0("musymacres_", poly.layer, "_",
-                          format(Sys.time(), '%Y%m%d'),".txt"), 
+            file = file.path(output_dir, paste0("musymacres_", poly.layer, "_",
+                          format(Sys.time(), '%Y%m%d'),".txt")), 
             quote = FALSE, sep = "|", row.names = FALSE, col.names = FALSE)
 
 colnames(legend_mu5) <- gsub("_", " ", colnames(legend_mu5))

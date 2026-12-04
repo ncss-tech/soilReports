@@ -250,7 +250,9 @@ plot(f, name='hzname', label='upedonid', cex.names=0.75, axis.line.offset=-4, co
 
 ##### save GHL to NASIS #####
 # clear-out any existing files
-rules.file <- 'C:/data/horizon_agg.txt'
+output_dir <- if (exists("output_dir")) output_dir else file.path(getwd(), "report_output")
+dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+rules.file <- file.path(output_dir, 'horizon_agg.txt')
 write.table(data.frame(), file=rules.file, row.names=FALSE, quote=FALSE, na='', col.names=FALSE, sep='|')
 # extract horizon data
 h <- horizons(f)
@@ -262,13 +264,13 @@ write.table(h, file=rules.file, row.names=FALSE, quote=FALSE, na='', col.names=F
 
 ### save list of pedons in csv file
 # either by upedonid or by peiid
-write(paste(site(f)$upedonid, collapse=", "),file="bellecanyon")
+write(paste(site(f)$upedonid, collapse=", "), file = file.path(output_dir, "bellecanyon.txt"))
 #order(site(f)$upedonid)
 
 ### calculate horizon thicknesses for each horizon
 #c(f$hzname,f$genhz,f$hzdept,f$hzdepb)
 thick <- data.frame(hzname=f$hzname, genhz=f$genhz, top=f$hzdept, bottom=f$hzdepb)
 thick <- transform(thick, thickness=(bottom-top))
-write.csv(thick, file = "bellecanyon_thick.csv")
+write.csv(thick, file = file.path(output_dir, "bellecanyon_thick.csv"))
 
 

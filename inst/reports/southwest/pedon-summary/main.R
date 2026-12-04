@@ -16,11 +16,16 @@
 library(rmarkdown)
   
 ## reports
-setwd("C:/data")
+# Avoid using setwd(); use an explicit output directory and write outputs there
+output_dir <- if (exists("output_dir")) output_dir else file.path(getwd(), "report_output")
+dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+
 comp <- 'Nedsgulch'
-path <- 'reports/'
-filename <- paste(path, comp, '.html', sep='')
-save(comp, file='this.component.Rda')
+path <- file.path(output_dir, 'reports')
+dir.create(path, recursive = TRUE, showWarnings = FALSE)
+filename <- file.path(path, paste0(comp, '.html'))
+
+save(comp, file=file.path(output_dir,'this.component.Rda'))
 render('component-report.Rmd', output_format='html_vignette', output_file=filename, quiet = TRUE, clean=TRUE)
 
 

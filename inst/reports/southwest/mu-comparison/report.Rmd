@@ -42,17 +42,17 @@ if (any(!required_src)) {
 }
 
 ## load report-specific functions
-source('custom.R')
+source('custom.R', local = TRUE)
 
 ## load local configuration 
 # TODO: allow entry of simple fields interactively if they are not specified?
 # TODO: allow for batching from a basic report.Rmd
-source('config.R')
+source('config.R', local = TRUE)
 
 # load the structures that define value:label:color for categorical plot. 
 #this defines the aliases and label:value:color sets for displaying categorical variables
 categorical.defs <- list()
-source("categorical_definitions.R") 
+source("categorical_definitions.R", local = TRUE) 
 #  updates the "section_toggle" variable defined at top of report 
 #  which will knit the appropriate plots for the specified categoricals from config.R
 
@@ -63,7 +63,7 @@ if (!all(names(raster.list) %in% c("continuous", "categorical", "circular"))) {
 
 ### SANITY CHECK #4 - make sure the shapefile to be summarized exists and has the specified column
 ## load map unit polygons from OGR data source
-mu <- try(terra::vect(mu.dsn, layer = mu.layer))
+mu <- try(terra::vect(mu.dsn, layer = mu.layer)) #|> terra::disagg()
 
 if (inherits(mu, 'try-error'))
   stop(paste0('Cannot read map unit polygon/feature file: "', 
@@ -126,6 +126,28 @@ if (exists('mu.set')) {
   # if mu.set is not predefined, ordering is determined by the order of musyms in the source file
   mu.set <- sort(unique(mu[[mu.col]][[1]]))
 }
+
+# optional hierarchy for summary groups (leaf mapunits + parent groups + overall)
+if (!exists('mu.group.all.name')) {
+  mu.group.all.name <- 'all'
+}
+if (!exists('mu.include.all.group')) {
+  mu.include.all.group <- TRUE
+}
+if (!exists('mu.hierarchy')) {
+  mu.hierarchy <- NULL
+}
+if (!exists('mu.summary.col')) {
+  mu.summary.col <- paste0(mu.col, '_group')
+}
+
+mu.group.info <- buildMUGroupHierarchy(
+  mu.set = mu.set,
+  hierarchy = mu.hierarchy,
+  all.group = mu.group.all.name,
+  include.all.group = mu.include.all.group
+)
+mu.summary.levels <- mu.group.info$group_levels
 
 
 ### -----
@@ -204,26 +226,15 @@ if (cache.samples & file.exists('cached-samples.Rda')) {
   
   musub <- subset(mu, mu[[mu.col]][[1]] %in% mu.set)
   
-  # # determine sampling locations
-  # loc <- do.call('rbind', lapply(mu.set, function(musym) {
-  #   musubsub <- subset(musub, musub[[mu.col]][[1]] %in% musym)
-  #   terra::spatSample(
-  #     musubsub,
-  #     size = pmax(5, sum(terra::expanse(musubsub) * 0.000247 * pts.per.acre)),
-  #     method = "regular"
-  #   )
-  # }))
-  
-  ## get around vector allocation issues with terra/PROJ errors
-  locint <- lapply(mu.set, function(musym) {
-    # print(musym)
+  # determine sampling locations
+  loc <- do.call('rbind', lapply(mu.set, function(musym) {
     musubsub <- subset(musub, musub[[mu.col]][[1]] %in% musym)
-    sf_mu <- sf::st_as_sf(musubsub)
-    n_sample <- as.integer(pmax(5, sum(as.numeric(sf::st_area(sf_mu) * 0.000247 * pts.per.acre))))
-    sf_smp <- sf::st_sample(sf_mu, size = n_sample, type = "regular")
-    terra::vect(sf::st_intersection(sf_mu, sf::st_transform(sf_smp, sf::st_crs(sf_mu))))
-  })
-  loc <- do.call('rbind', locint)
+    terra::spatSample(
+      musubsub,
+      size = pmax(5, sum(terra::expanse(musubsub) * 0.000247 * pts.per.acre)),
+      method = "regular"
+    )
+  }))
   
   # extract values from raster
   .do_raster_samples <- function(raster.list, musub, loc){
@@ -275,31 +286,69 @@ if (cache.samples & file.exists('cached-samples.Rda')) {
   n_rasters <- length(unique(sampling.res$raster.samples$variable))
   
   
-  .do_area_stats <- function(musub, samples) {
+  .do_area_stats <- function(musub, samples, group.info, mu.col, summary.col, summary.levels) {
+    poly.area <- data.frame(
+      pID = musub$pID,
+      mapunit = as.character(musub[[mu.col]][[1]]),
+      area_ac = as.numeric(sf::st_area(sf::st_as_sf(musub)) * 0.000247),
+      stringsAsFactors = FALSE
+    )
+    poly.area <- merge(poly.area, group.info$membership, by = 'mapunit', all.x = TRUE)
+
     res <- aggregate(
-      as.numeric(sf::st_area(sf::st_as_sf(musub)) * 0.000247),
-      by = list(musub[[mu.col]][[1]]),
+      area_ac ~ group,
+      data = poly.area,
       FUN = function(x)
         c(round(quantile(x, probs = c(
           0, 0.05, 0.25, 0.5, 0.75, 0.95, 1
         ))), round(sum(x)), length(x))
     )
-    colnames(res[[2]]) <- c("Min", "Q5", "Q25", "Median", "Q75", "Q95", "Max", 
-"Total Area", "Polygons")
-    
-    res2 <- aggregate(samples$pID,
-                      by = list(samples[[mu.col]]),
+    res <- data.frame(group = res$group, res$area_ac, check.names = FALSE)
+    colnames(res)[-1] <- c("Min", "Q5", "Q25", "Median", "Q75", "Q95", "Max",
+                          "Total Area", "Polygons")
+
+    sample.groups <- merge(
+      data.frame(
+        pID = samples$pID,
+        mapunit = as.character(samples[[mu.col]]),
+        stringsAsFactors = FALSE
+      ),
+      group.info$membership,
+      by = 'mapunit',
+      all.x = TRUE
+    )
+
+    res2 <- aggregate(sample.groups$pID,
+                      by = list(group = sample.groups$group),
                       FUN = function(x) {
                         c(length(x) / n_rasters, sum(!x %in% musub$pID))
                       })
-    colnames(res2[[2]]) <- c("Samples", "Polygons Not Sampled")
-    res3 <- type.convert(as.data.frame(cbind(res[[1]], res[[2]], res2[[2]])), as.is = TRUE)
+    res2 <- data.frame(group = res2$group, res2$x, check.names = FALSE)
+    colnames(res2)[-1] <- c("Samples", "Polygons Not Sampled")
+
+    res3 <- merge(
+      type.convert(res, as.is = TRUE),
+      type.convert(res2, as.is = TRUE),
+      by = 'group',
+      all = TRUE
+    )
+
     res3$`Mean Sample Dens.` <- signif(res3$`Samples` / res3$`Total Area`, 3)
-    colnames(res3)[1] <- mu.col
-    res3[match(res3[[mu.col]], mu.set),]
+    colnames(res3)[colnames(res3) == 'group'] <- summary.col
+    res3[[summary.col]] <- factor(res3[[summary.col]], levels = summary.levels)
+    res3 <- res3[order(res3[[summary.col]]), ]
+    res3[[summary.col]] <- as.character(res3[[summary.col]])
+    res3
   }
   
-  sampling.res$area.stats <- .do_area_stats(musub, sampling.res$raster.samples)
+  sampling.res$area.stats <- .do_area_stats(
+    musub,
+    sampling.res$raster.samples,
+    group.info = mu.group.info,
+    mu.col = mu.col,
+    summary.col = mu.summary.col,
+    summary.levels = mu.summary.levels
+  )
   
   sampling.res$unsampled.ids <- unique(sampling.res$raster.samples$pID[!sampling.res$raster.samples$pID %in% musub$pID])
   
@@ -397,22 +446,37 @@ if (cache.samples & file.exists('cached-samples.Rda')) {
   print(paste0("Completed sampling of raster stack for poly symbols (",
                paste(mu.set, collapse = ","),") in ", .sampling.time, "."))
 
-  sampling.res$raster.samples[[mu.col]] <- factor(sampling.res$raster.samples[[mu.col]], levels = mu.set)
-
   print("DONE!")
   
   if (cache.samples)
     save(mu, sampling.res,file = 'cached-samples.Rda')
 }
 
+sampling.res$raster.samples.raw <- sampling.res$raster.samples
+sampling.res$raster.samples.raw[[mu.col]] <- factor(sampling.res$raster.samples.raw[[mu.col]], levels = mu.set)
+
+sampling.res$raster.samples <- base::merge(
+  as.data.frame(sampling.res$raster.samples),
+  as.data.frame(mu.group.info$membership),
+  by.x = mu.col,
+  by.y = 'mapunit',
+  all.x = TRUE,
+  sort = FALSE
+)
+sampling.res$raster.samples[[mu.col]] <- factor(sampling.res$raster.samples$group, levels = mu.summary.levels)
+sampling.res$raster.samples$group <- NULL
+
 ## subset raster samples by data type: continuous, categorical, circular
 d.continuous <- subset(sampling.res$raster.samples, variable.type == 'continuous')
+d.continuous.raw <- subset(sampling.res$raster.samples.raw, variable.type == 'continuous')
 d.continuous$variable <- factor(d.continuous$variable, levels = names(raster.list$continuous))
+d.continuous.raw$variable <- factor(d.continuous.raw$variable, levels = names(raster.list$continuous))
 d.circ <- subset(sampling.res$raster.samples, variable.type == 'circular')
-d.cat <- subset(sampling.res$raster.samples, variable.type == 'categorical')
+d.cat <- subset(sampling.res$raster.samples.raw, variable.type == 'categorical')
 
 ### SUBSET CATEGORICAL VARIABLEs
 d.cat[[mu.col]] <- factor(d.cat[[mu.col]], levels = mu.set)
+d.circ[[mu.col]] <- factor(d.circ[[mu.col]], levels = mu.summary.levels)
 d.cat.sub <- list()
 
 do.continuous <- isTRUE(nrow(d.continuous) > 0)
@@ -430,7 +494,7 @@ id.height <- 0.25 * length(levels(d.continuous[[mu.col]]))
 dynamic.fig.height <- min.height + panel.height + id.height
 
 # nice colors
-cols <- makeNiceColors(length(mu.set))
+cols <- makeNiceColors(length(mu.summary.levels))
 
 # TODO: Null out raster samples to save memory TOGGLE
 ## http://adv-r.had.co.nz/memory.html#memory
@@ -447,6 +511,8 @@ cols <- makeNiceColors(length(mu.set))
 <br>
 <div style="text-align: center; border-top-style: solid; border-bottom-style: solid; border-top-width: 2px; border-bottom-width: 2px;"><span style="font-size: 200%; font-weight: bold;">Map units (`r mu.col`): `r paste(mu.set, collapse = ", ")`</span>
 <br>
+Summary groups (`r mu.summary.col`): `r paste(mu.summary.levels, collapse = ", ")`
+<br>
 report version `r .report.version`
 <br>
 `r format(Sys.time(), "%Y-%m-%d")`</div>
@@ -462,7 +528,7 @@ fd <- data.frame(`MU Polygons` = mu.dsn, `File or Feature` = mu.layer)
 kable(fd, row.names = FALSE)
 ```
 
-```{r interactive-map-display, echo=FALSE, warning=FALSE, out.width="100%", ref.label=c("write-poly-stats","interactive-map")}
+```{r interactive-map-display, echo=FALSE, warning=FALSE, out.width="100%", eval=exists("interactive.map") && isTRUE(interactive.map), ref.label=c("write-poly-stats","interactive-map")}
 ```
 
 ### Raster Data Sources
@@ -471,13 +537,29 @@ kable(fd, row.names = FALSE)
 kable(sampling.res$raster.summary, row.names = FALSE, digits = 3)
 ```
 
+### Summary Hierarchy
+
+```{r, echo=FALSE}
+hierarchy.table <- data.frame(
+  data.table::data.table(mu.group.info$membership)[,
+    .(members = paste(sort(unique(mapunit)), collapse = ", "),
+      n_mapunits = length(unique(mapunit))),
+    by = .(group)
+  ]
+)
+hierarchy.table[[mu.summary.col]] <- factor(hierarchy.table$group, levels = mu.summary.levels)
+hierarchy.table <- hierarchy.table[order(hierarchy.table[[mu.summary.col]]), c(mu.summary.col, "n_mapunits", "members")]
+names(hierarchy.table) <- c(mu.summary.col, "Mapunits Included", "Leaf Members")
+kable(hierarchy.table, row.names = FALSE)
+```
+
 ### Area Summaries
 
 Target sampling density: <b>`r pts.per.acre` points/ac.</b> defined in `config.R`. Consider increasing if there are unsampled polygons or if the number of samples is less than *about 200*. Note that the mean sampling density (per polygon) will always be slightly lower than the target sampling density, depending on polygon shape.
 
 ```{r, echo=FALSE}
-kable(sampling.res$area.stats, caption='Map Unit Acreage by Polygon', align = 'r', 
-      col.names = c(mu.col, names(sampling.res$area.stats)[-1]))
+kable(sampling.res$area.stats, caption='Summary Group Acreage by Polygon', align = 'r', 
+  col.names = c(mu.summary.col, names(sampling.res$area.stats)[-1]))
 ```
 
 
@@ -544,7 +626,7 @@ These plots are a smooth alternative ([density estimation](https://en.wikipedia.
 tps <- list(superpose.line = list(col = cols, lwd = 2, lend = 2))
 
 # dynamic setting of columns in legend
-n.cols <- ifelse(length(mu.set) <= 4, length(mu.set), 5)
+n.cols <- ifelse(length(mu.summary.levels) <= 4, length(mu.summary.levels), 5)
 
 # scaling of density curves
 # just in case this isn't in the config file, set a default value here
@@ -704,7 +786,7 @@ This plot displays the similarity of the map units across the set of environment
 # 1. combine median of continuous, geomorphons proportions, and NLCD proportions for dendrogram
 
 # cast to wide format
-d.mu.wide <- as.data.frame(data.table::dcast(data.table::setDT(d.continuous),
+d.mu.wide <- as.data.frame(data.table::dcast(data.table::setDT(d.continuous.raw),
                            as.formula(sprintf("sID + pID + %s ~ variable", mu.col)),
                            value.var = 'value'))
 
@@ -874,7 +956,7 @@ if (length(levels(d.sub[[mu.col]])) >= 2) {
 # apply across raster values, to all polygons
 
 #calculates prop outside range for _all_ polys
-polygons.to.check <- data.frame(data.table::data.table(d.continuous)[, flagPolygons(.SD), by = c(mu.col, 'variable')])
+polygons.to.check <- data.frame(data.table::data.table(d.continuous.raw)[, flagPolygons(.SD), by = c(mu.col, 'variable')])
 
 poly.check.wide <- as.data.frame(data.table::dcast(data.table::setDT(polygons.to.check),
                                  pID ~ variable, value.var = 'prop.outside.range'))
@@ -894,11 +976,11 @@ suppressWarnings({names(polygons.to.check)[1] <- mu.col})
 #save a SHP file with prop.outside.range for each polygon and raster data source combination
 if (nrow(polygons.to.check) > 0) {
   try(writeVector(mu.check, paste0(file.path('output', shp.qc.fname), ".shp"), overwrite = TRUE))
-  try(write.csv(mu.check, paste0('output/', csv.qc.fname)))
+  try(write.csv(mu.check, paste0('output/', csv.qc.fname), row.names = FALSE))
 }
 ```
 
-```{r write-poly-stats, warn=FALSE, echo=FALSE, eval=do.continuous}
+```{r write-poly-stats, warn=FALSE, echo=FALSE, eval=do.continuous && !(exists("interactive.map") && isTRUE(interactive.map))}
 # save SHP with any un-sampled polygons
 if (length(sampling.res$unsampled.ids) > 0) {
   try(terra::writeVector(mu[sampling.res$unsampled.ids, ], 
@@ -907,7 +989,7 @@ if (length(sampling.res$unsampled.ids) > 0) {
 }
 
 # compute summaries by polygon*variable
-poly.stats <- data.frame(data.table::data.table(d.continuous)[, f.summary(.SD, p = p.quantiles),
+poly.stats <- data.frame(data.table::data.table(d.continuous.raw)[, f.summary(.SD, p = p.quantiles),
                                                               by = c('pID', 'variable')])
                                                               
 # convert to wide format, keeping median value

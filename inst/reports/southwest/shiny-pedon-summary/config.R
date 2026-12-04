@@ -149,7 +149,7 @@ if (!inherits(mu, 'try-error')) {
   pedons_sf <- sf::st_transform(pedons_sf, sf::st_crs(mu)) 
   
   # do the overlay on linework
-  musymz <- sf::st_intersection(pedons_sf, mu)[[musym.col]]
+  musymz <- mu[as.numeric(sf::st_intersects(pedons_sf, mu)), ][[musym.col]]
   
   # note: that this copies the MUSYM attribute back to the
   # __non-transformed__ SPC object.
